@@ -2,7 +2,7 @@
 
 [![PlatformIO](https://img.shields.io/badge/PlatformIO-ESP32-orange.svg)](https://platformio.org/)
 [![C++](https://img.shields.io/badge/Language-C++-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B)
-[![Version](https://img.shields.io/badge/Version-v0.2.0--dev-informational.svg)](https://github.com/evertonrafaelumbelino/visionflow-hardware)
+[![Version](https://img.shields.io/badge/Version-v1.0.0--release-success.svg)](https://github.com/evertonrafaelumbelino/visionflow-hardware)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > *"Transformando percepção visual em feedback tátil e sonoro para promover independência, segurança e inclusão."*
@@ -13,42 +13,46 @@ A deficiência visual severa impacta diretamente a autonomia de milhões de pess
 
 O **VisionFlow** surge como uma solução de tecnologia assistiva de baixo custo e alta eficiência. Trata-se de um par de óculos inteligentes que atua como um "segundo par de olhos" para o usuário. O sistema mapeia o ambiente frontal e o relevo do solo em tempo real através de sensores avançados (Laser ToF e Ultrassônico), processando as informações e convertendo-as em alertas sonoros claros via condução óssea/amplificador digital e feedback tátil por buzzer, permitindo que o usuário desvie de perigos iminentes com total naturalidade.
 
-## ⚡ Funcionalidades Principais (Features) — v0.2.0
+---
 
-* **Menu Interativo de Controle (Novo!):** Sistema de navegação via Monitor Serial com painel de opções enumeradas, permitindo ao desenvolvedor/usuário testar cada módulo de forma isolada e sob demanda.
-* **Proteção contra Travamentos (Janelas Temporizadas):** Rotinas de leitura de sensores com tempo limite (timeout de 10 segundos), evitando loops infinitos e travamentos por falhas em componentes específicos (como sensores desconectados).
-* **Detecção de Obstáculos Frontais:** Varredura de curto e longo alcance utilizando sensor Laser ToF (VL53L0X).
-* **Monitoramento de Relevo e Chão:** Identificação de desníveis ou obstáculos inferiores através de sensor ultrassônico (HC-SR04).
-* **Sistema Sonoro Integrado:** Emissão de alertas nítidos e tons direcionados por áudio digital I2S (Módulo MAX98357A) e transdutores de condução óssea/buzzer ativo.
-* **Conectividade Sem Fio:** Pilha Bluetooth integrada para comunicação bidirecional com aplicativos e dispositivos móveis.
-* **Arquitetura Modular:** Divisão inteligente de processamento centralizada no ESP32 Principal e organizada através de um arquivo de configuração central (`config.h`).
+## ⚡ Funcionalidades Principais (Features) — v1.0.0 (Release Oficial)
+
+* **Sistema de Alerta Dinâmico e Não-Bloqueante:** Monitoramento ativo sem travamentos, com ritmo de bipes proporcional à proximidade do obstáculo (quanto mais perto, mais rápido o alerta). Se o caminho estiver livre, o sistema permanece completamente silencioso.
+* **Segurança Elétrica Otimizada (Divisor Resistivo):** Interface segura entre o sensor ultrassônico HC-SR04 e o ESP32 utilizando rede de resistores em série, protegendo a porta lógica contra sobretensões de 5V.
+* **Detecção de Obstáculos Frontais:** Varredura contínua de alta precisão utilizando sensor Laser ToF (VL53L0X) via barramento I2C.
+* **Monitoramento de Relevo e Chão:** Identificação de desníveis, degraus e buracos inferiores através de sensor ultrassônico calibrado por baseline de piso.
+* **Sistema Sonoro Integrado:** Emissão de tons direcionados por áudio digital I2S (Módulo MAX98357A) para transdutores de condução óssea e buzzer ativo.
+* **Conectividade Sem Fio:** Pilha Bluetooth integrada para recepção bidirecional de dados de objetos identificados por Inteligência Artificial no aplicativo mobile.
+* **Arquitetura Modular:** Divisão de processamento centralizada no ESP32 Principal com parâmetros organizados em `config.h`.
+
+---
 
 ## 🛠️ Arquitetura do Sistema e Componentes (Hardware e Software)
 
 ### Hardware
 O protótipo físico foi construído utilizando componentes compactos e de baixo consumo energético acoplados à estrutura dos óculos:
 
-| Componente | Função Principal | Pinos de Conexão (Atualizados) |
+| Componente | Função Principal | Pinos de Conexão (Versão 1.0.0) |
 | :--- | :--- | :--- |
-| **ESP32-32U / WROOM** | Microcontrolador Principal | Central de controle |
+| **ESP32-32U / WROOM** | Microcontrolador Principal | Central de processamento |
 | **Sensor Laser ToF (VL53L0X)** | Medição precisa de obstáculos frontais | Barramento I2C (`SDA: 21`, `SCL: 22`) |
-| **Sensor Ultrassônico (HC-SR04)** | Detecção de solo e desníveis | `Trig: 27`, `Echo: 32` (Seguro e otimizado) |
+| **Sensor Ultrassônico (HC-SR04)** | Detecção de solo e desníveis | `Trig: 27`, `Echo: 32` (Com divisor resistivo de proteção) |
 | **Módulo Amplificador I2S (MAX98357A)**| Conversão e amplificação de áudio digital | `BCLK: 26`, `LRC: 25`, `DOUT: 33` (SD isolado para Mono) |
-| **Buzzer Ativo** | Alertas de emergência | `GPIO 12` |
+| **Buzzer Ativo** | Alertas táteis/sonoros de emergência | `GPIO 12` (Ativo em nível baixo/LOW) |
 
 ### Software e Organização do Repositório
-O projeto utiliza o **PlatformIO** para gerenciamento de dependências e compilação, estruturado em módulos e com parâmetros centralizados em `config.h`:
+O projeto utiliza o **PlatformIO** para gerenciamento de dependências e compilação, estruturado em módulos:
 
 ```text
 visionflow-hardware/
 │
-├── esp32_cam/             # Módulo de Câmera e Visão Computacional
+├── esp32_cam/             # Módulo de Câmera e Visão Computacional (Streaming MJPEG)
 │   ├── include/           # Cabeçalhos de configuração (config_cam.h)
 │   └── src/               # Código principal (main.cpp)
 │
 └── esp32_main/            # Módulo Principal (Sensores, Áudio I2S, BLE)
     ├── include/           # Cabeçalhos de pinagem e constantes (config.h)
-    └── src/               # Firmware interativo com menus e diagnóstico (main.cpp)
+    └── src/               # Firmware operacional otimizado v1.0.0 (main.cpp)
 
 ## ⚙️ Configuração e Instalação (Como Replicar)
 Para compilar e enviar o firmware para os microcontroladores, certifique-se de possuir os seguintes pré-requisitos instalados:

@@ -1,181 +1,156 @@
-// VisionFlow — Firmware do ESP32-CAM (Câmera Inteligente)
-// Placa: ESP32-CAM (AI-Thinker OV2640) | Rede: Wi-Fi Access Point (AP Autônomo) | Streaming: MJPEG HTTP
-
 #include <Arduino.h>
 #include <WiFi.h>
-#include "esp_camera.h"
-#include "esp_http_server.h"
-#include "config_cam.h"
+#include <WebServer.h>
+#include <esp_camera.h>
 
-// Boundary único para delimitador do stream multipart MJPEG
-#define PART_BOUNDARY "123456789000000000000987654321"
-static const char* _STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
-static const char* _STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
-static const char* _STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+// BLOCO 1: CONFIGURAÇÕES E PINAGEM (AI-Thinker ESP32-CAM)
+// Credenciais da Rede Wi-Fi local ou Ponto de Acesso (AP)
+// Na feira, o ESP32-CAM pode operar como Access Point (Roteador Próprio) para o App conectar direto.
+const char* WIFI_SSID = "VisionFlow_Cam_AP";
+const char* WIFI_PASS = "12345678"; // Mínimo de 8 caracteres para AP Mode
 
-httpd_handle_t stream_httpd = NULL;
+// Mapeamento de Pinos Físicos da Câmera (Placa AI-Thinker OV2640)
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
 
-// --- Handler HTTP para Transmissão de Vídeo MJPEG ---
-static esp_err_t stream_handler(httpd_req_t *req) {
-  camera_fb_t * fb = NULL;
-  esp_err_t res = ESP_OK;
-  size_t _jpg_buf_len = 0;
-  uint8_t * _jpg_buf = NULL;
-  char part_buf[64];
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
 
-  res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
-  if (res != ESP_OK) {
-    return res;
-  }
+// Instâncias e Objetos Globais
+WebServer servidorCam(80); // Servidor web na porta 80 para entrega do stream de vídeo
 
-  // Desativa cache no cliente HTTP para evitar delays na transmissão em tempo real
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+// FUNÇÕES AUXILIARES DE VÍDEO E STREAM
+// Função que inicializa o hardware da câmera OV2640 com parâmetros otimizados para velocidade
+bool inicializarCamera() {
+    camera_config_t config;
+    config.ledc_channel = LEDC_CHANNEL_0;
+    config.ledc_timer = LEDC_TIMER_0;
+    config.pin_d0 = Y2_GPIO_NUM;
+    config.pin_d1 = Y3_GPIO_NUM;
+    config.pin_d2 = Y4_GPIO_NUM;
+    config.pin_d3 = Y5_GPIO_NUM;
+    config.pin_d4 = Y6_GPIO_NUM;
+    config.pin_d5 = Y7_GPIO_NUM;
+    config.pin_d6 = Y8_GPIO_NUM;
+    config.pin_d7 = Y9_GPIO_NUM;
+    config.pin_xclk = XCLK_GPIO_NUM;
+    config.pin_pclk = PCLK_GPIO_NUM;
+    config.pin_vsync = VSYNC_GPIO_NUM;
+    config.pin_href = HREF_GPIO_NUM;
+    config.pin_sccb_sda = SIOD_GPIO_NUM;
+    config.pin_sccb_scl = SIOC_GPIO_NUM;
+    config.pin_pwdn = PWDN_GPIO_NUM;
+    config.pin_reset = RESET_GPIO_NUM;
+    config.xclk_freq_hz = 20000000; // 20MHz para estabilidade de imagem
+    config.pixel_format = PIXFORMAT_JPEG; // Formato compactado para envio rápido via Wi-Fi
 
-  while (true) {
-    fb = esp_camera_fb_get();
-    if (!fb) {
-      Serial.println(F("[ERRO] Falha ao capturar frame da câmera!"));
-      res = ESP_FAIL;
+    // Configuração de resolução otimizada para o modelo de IA do celular (QVGA ou VGA)
+    if (psramFound()) {
+        config.frame_size = FRAMESIZE_VGA; // 640x480 - Excelente equilíbrio para IA
+        config.jpeg_quality = 12;          // Qualidade de compressão (10-63, menor = melhor qualidade)
+        config.fb_count = 2;               // Buffer duplo para evitar engasgos no vídeo
     } else {
-      _jpg_buf_len = fb->len;
-      _jpg_buf = fb->buf;
+        config.frame_size = FRAMESIZE_QVGA; // 320x240 caso o módulo não tenha PSRAM
+        config.jpeg_quality = 12;
+        config.fb_count = 1;
     }
 
-    if (res == ESP_OK) {
-      size_t hlen = snprintf(part_buf, 64, _STREAM_PART, _jpg_buf_len);
-      res = httpd_resp_send_chunk(req, part_buf, hlen);
-    }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
-    }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
+    // Inicializa o driver da câmera
+    esp_err_t err = esp_camera_init(&config);
+    if (err != ESP_OK) {
+        Serial.printf("FALHA na inicialização da câmera! Erro 0x%x\n", err);
+        return false;
     }
 
-    if (fb) {
-      esp_camera_fb_return(fb);
-      fb = NULL;
-      _jpg_buf = NULL;
-    } else if (res != ESP_OK) {
-      break;
-    }
-
-    if (res != ESP_OK) {
-      break;
-    }
-  }
-
-  return res;
+    return true;
 }
 
-// --- Inicialização do Servidor HTTP na Porta 81 ---
-void startStreamServer() {
-  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.server_port = STREAM_SERVER_PORT;
+// Manipulador da rota web para o streaming de vídeo contínuo (MJPEG) consumido pelo Aplicativo
+void lidarComStreamDeVideo() {
+    WiFiClient cliente = servidorCam.client();
+    
+    // Cabeçalho HTTP exigido para streaming de vídeo Motion JPEG em tempo real
+    cliente.println("HTTP/1.1 200 OK");
+    cliente.println("Content-Type: multipart/x-mixed-replace; boundary=frame");
+    cliente.println();
 
-  httpd_uri_t stream_uri = {
-    .uri       = "/stream",
-    .method    = HTTP_GET,
-    .handler   = stream_handler,
-    .user_ctx  = NULL
-  };
+    while (cliente.connected()) {
+        camera_fb_t* fb = esp_camera_fb_get();
+        if (!fb) {
+            Serial.println("[ERRO] Falha ao capturar frame da câmera.");
+            break;
+        }
 
-  Serial.printf("[ESP32-CAM] Iniciando servidor de streaming HTTP na porta %d...\n", config.server_port);
-  if (httpd_start(&stream_httpd, &config) == ESP_OK) {
-    httpd_register_uri_handler(stream_httpd, &stream_uri);
-    Serial.println(F("[ESP32-CAM] Servidor HTTP registrado em /stream com sucesso!"));
-  } else {
-    Serial.println(F("[ERRO] Falha ao iniciar servidor HTTP no ESP32-CAM!"));
-  }
+        // Envia o cabeçalho de cada imagem individual do stream
+        cliente.print("--frame\r\n");
+        cliente.println("Content-Type: image/jpeg");
+        cliente.printf("Content-Length: %u\r\n\r\n", fb->len);
+        
+        // Escreve os bytes brutos do JPEG diretamente no socket de rede do app
+        cliente.write(fb->buf, fb->len);
+        cliente.print("\r\n");
+
+        // Libera o buffer do frame de volta para a câmera
+        esp_camera_fb_return(fb);
+        
+        // Pequeno respiro para estabilizar a banda Wi-Fi
+        delay(30); 
+    }
 }
 
-// --- Inicialização da Câmera OV2640 ---
-bool initCamera() {
-  camera_config_t config;
-  config.ledc_channel = LEDC_CHANNEL_0;
-  config.ledc_timer = LEDC_TIMER_0;
-  config.pin_d0 = Y2_GPIO_NUM;
-  config.pin_d1 = Y3_GPIO_NUM;
-  config.pin_d2 = Y4_GPIO_NUM;
-  config.pin_d3 = Y5_GPIO_NUM;
-  config.pin_d4 = Y6_GPIO_NUM;
-  config.pin_d5 = Y7_GPIO_NUM;
-  config.pin_d6 = Y8_GPIO_NUM;
-  config.pin_d7 = Y9_GPIO_NUM;
-  config.pin_xclk = XCLK_GPIO_NUM;
-  config.pin_pclk = PCLK_GPIO_NUM;
-  config.pin_vsync = VSYNC_GPIO_NUM;
-  config.pin_href = HREF_GPIO_NUM;
-  config.pin_sccb_sda = SIOD_GPIO_NUM;
-  config.pin_sccb_scl = SIOC_GPIO_NUM;
-  config.pin_pwdn = PWDN_GPIO_NUM;
-  config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000;
-  config.pixel_format = PIXFORMAT_JPEG;
 
-  // Verificação da PSRAM para ajuste dinâmico de taxa e resolução de quadros
-  if (psramFound()) {
-    config.frame_size = FRAMESIZE_VGA;  // 640x480 para maior clareza visual no celular
-    config.jpeg_quality = 10;           // Qualidade alta com compressão rápida
-    config.fb_count = 2;
-  } else {
-    config.frame_size = FRAMESIZE_QVGA; // 320x240 para placas sem PSRAM externa
-    config.jpeg_quality = 12;
-    config.fb_count = 1;
-  }
-
-  // Inicializa o driver da câmera OV2640
-  esp_err_t err = esp_camera_init(&config);
-  if (err != ESP_OK) {
-    Serial.printf("[ERRO GRAVE] Falha ao inicializar a câmera OV2640 (Erro: 0x%x)\n", err);
-    return false;
-  }
-
-  // Configurações de ajuste do sensor para ambientes externos/internos
-  sensor_t * s = esp_camera_sensor_get();
-  if (s != NULL) {
-    s->set_brightness(s, 1);     // Ligeiro ganho de brilho para acessibilidade
-    s->set_contrast(s, 1);       // Contraste elevado para reconhecimento de objetos
-    s->set_saturation(s, 0);
-  }
-
-  return true;
-}
-
+// BLOCO 2: INICIALIZAÇÃO E SETUP DO ESP32-CAM
 void setup() {
-  Serial.begin(SERIAL_BAUD_RATE);
-  Serial.println(F("\n=========================================="));
-  Serial.println(F("  VisionFlow — Firmware Câmera ESP32-CAM  "));
-  Serial.println(F("=========================================="));
+    // Inicialização da porta Serial para depuração em bancada
+    Serial.begin(115200);
+    delay(1000);
 
-  // 1. Inicializa o hardware da câmera OV2640
-  if (!initCamera()) {
-    Serial.println(F("[FATAL] Reiniciando ESP32-CAM em 5 segundos devido à falha de hardware..."));
-    delay(5000);
-    ESP.restart();
-  }
-  Serial.println(F("[ESP32-CAM] Câmera OV2640 pronta."));
+    Serial.println("\n========================================");
+    Serial.println("   VISIONFLOW - INICIALIZANDO ESP32-CAM ");
+    Serial.println("========================================");
 
-  // 2. Configura e ativa a rede Wi-Fi em modo Access Point (AP Autônomo)
-  WiFi.mode(WIFI_MODE_AP);
-  bool apCreated = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS, WIFI_AP_CHANNEL, 0, WIFI_AP_MAX_CONN);
+    // 1. Inicializa o subsistema de captura de imagem
+    Serial.print("[INIT] Configurando sensor de imagem OV2640... ");
+    if (inicializarCamera()) {
+        Serial.println("OK!");
+    } else {
+        Serial.println("FALHA! Verifique o módulo e a alimentação.");
+    }
 
-  if (apCreated) {
-    IPAddress apIP = WiFi.softAPIP();
-    Serial.println(F("------------------------------------------"));
-    Serial.printf("[Wi-Fi AP] Rede Criada com Sucesso: %s\n", WIFI_AP_SSID);
-    Serial.printf("[Wi-Fi AP] Endereço IP Fixo: %s\n", apIP.toString().c_str());
-    Serial.printf("[STREAMING] URL de Vídeo para o App: http://%s:%d/stream\n", apIP.toString().c_str(), STREAM_SERVER_PORT);
-    Serial.println(F("------------------------------------------"));
-  } else {
-    Serial.println(F("[ERRO GRAVE] Falha ao criar a rede Wi-Fi Access Point!"));
-  }
+    // 2. Configura a rede Wi-Fi em modo Access Point (AP) para conexão direta do App
+    Serial.print("[INIT] Configurando rede Wi-Fi VisionFlow AP... ");
+    WiFi.softAP(WIFI_SSID, WIFI_PASS);
+    
+    IPAddress meuIP = WiFi.softAPIP();
+    Serial.println("OK!");
+    Serial.printf("[REDE] AP Ativo! SSID: %s | IP de Acesso: %s\n", WIFI_SSID, meuIP.toString().c_str());
 
-  // 3. Inicia o Servidor de Stream MJPEG
-  startStreamServer();
+    // 3. Define as rotas do servidor web interno
+    servidorCam.on("/stream", HTTP_GET, lidarComStreamDeVideo);
+    
+    // Rota padrão de status da câmera
+    servidorCam.on("/", HTTP_GET, []() {
+        servidorCam.send(200, "text/plain", "VisionFlow ESP32-CAM Online. Acesse /stream para o video.");
+    });
+
+    servidorCam.begin();
+    Serial.println("[INIT] Servidor web de vídeo iniciado na porta 80.\n");
 }
 
+// BLOCO 3: EXECUÇÃO CONTÍNUA (Loop Principal)
 void loop() {
-  // O servidor HTTP do ESP32 opera de forma assíncrona/multithread no FreeRTOS
-  delay(1000);
+    // Processa de forma assíncrona as requisições de conexão vindas do Aplicativo mobile
+    servidorCam.handleClient();
 }
